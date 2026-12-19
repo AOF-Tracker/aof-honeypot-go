@@ -21,11 +21,15 @@ Open [the local catalog](http://127.0.0.1:8080/). Try searching or bookmarking a
 
 [Register](https://aoftracker.org/#access) with the honeypot source type, verify your email and [request API approval](https://aoftracker.org/#keys). After approval, generate a key. Load `AOF_API_KEY` from your server's secret manager before starting or deploying. The account controls the source classification.
 
-**A configured key enables submission by default.** With no key, a fresh installation only logs events. When a source window first reaches **alert** (60 points), the server submits the public source IP for [review](https://aoftracker.org/docs#reports). Visits, reviews, loopback, private and documentation addresses do not qualify.
+**A configured key enables submission by default.** With no key, a fresh installation only logs events. When a source window first reaches **alert** (60 points), the server submits the public source IP for [immediate publication](https://aoftracker.org/docs#reports). Visits, reviews, loopback, private and documentation addresses do not qualify.
 
 The server sends `POST https://aoftracker.org/api/v1/reports` with bearer authentication. Each observation includes the IP and its type, UTC observation time, detector score as confidence, generic framework `AOF` and tags `behavioral`, `hunt-only` and `aof-go`. The payload omits the host site, request path, cookies, user agent, product claims and visitor identifiers. The IP itself is shared, so confirm that your deployment allows this before setting the key.
 
-HTTP 202 means the API received the batch for review. The API deduplicates repeated observations. A match can come from a crawler or shared address. Check it against your own telemetry before taking action.
+HTTP 202 confirms that AOF Tracker processed the batch. Valid reports publish immediately. Each sensor contributes one sighting per IP in each ten-minute UTC window. Repeat alerts extend the time range. New unique indicators may also appear in the public aoftracker.org VirusTotal collection. Enable uploads only for observations you can share publicly.
+
+On Linux, set a separate random `AOF_SENSOR_SECRET` per installation when multiple sensors share a reporter account. Generate it once with `openssl rand -hex 32` and keep it in the server’s secret store across restarts. The collector sends only a per-IP token. Without this setting the service counts one sensor per reporter and implementation for each IP.
+
+A match can come from a crawler or shared address. Check it against your own telemetry before taking action.
 
 Delivery is best effort. The Go sender uses a bounded in-memory queue and batches up to 50 alerts. Failures are logged without request bodies or keys. The sender pauses after HTTP 429. There is no durable retry queue. For HTTP 401, check the approved key and restart or redeploy after replacing it.
 
