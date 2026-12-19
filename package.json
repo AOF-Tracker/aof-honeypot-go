@@ -1,0 +1,11 @@
+{
+  "name": "aof-honeypot-go",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "make check"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.1"
+  }
+}

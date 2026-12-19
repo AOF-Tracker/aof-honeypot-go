@@ -1,0 +1,4 @@
+**
+!dist/
+!dist/aof-linux-amd64
+!dist/aof-linux-arm64

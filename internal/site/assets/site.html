@@ -1,0 +1,58 @@
+{{define "bookmark"}}<svg width="19" height="21" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 20.5V4q0-1 1-1h10q1 0 1 1v16.5l-6-4z"/></svg>{{end}}
+{{define "save"}}<form class="save" method="post" action="{{.Action}}"><button aria-label="Save {{.Title}}" aria-pressed="{{.Saved}}">{{template "bookmark"}}</button></form>{{end}}
+{{define "arrow"}}<svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>{{end}}
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{.Heading}} — {{.Brand}}</title><link href="/favicon.svg" rel="icon"><link href="/assets/site.css" rel="stylesheet">
+{{if ne .Page "missing"}}<script defer src="/assets/{{.UI}}.js"></script>{{end}}</head>
+<body class="layout{{.Layout}} ink{{.Palette}}">
+<header><div class="wrap mast">
+ <a class="brand" href="/"><svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true"><path fill="currentColor" stroke="none" d="m1 12 19-10 15 8-19 10zM1 18l4-2 11 6 15-8 4 2-19 10zM1 24l4-2 11 6 15-8 4 2-19 10z"/></svg>{{.Brand}}</a>
+ <nav><a href="/" {{if or (eq .Page "collection") (eq .Page "detail") (eq .Page "search")}}aria-current="page"{{end}}>Explore</a>
+ <a href="/about" {{if eq .Page "about"}}aria-current="page"{{end}}>About</a></nav>
+ <form role="search" action="/" method="get"><svg width="20" height="20" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input type="search" maxlength="80" name="q" placeholder="Search {{.Root}}" value="{{.Search}}" aria-label="Search {{.Root}}" id="search"><kbd>/</kbd></form>
+ <a class="saves" href="/saved" {{if eq .Page "saved"}}aria-current="page"{{end}}>{{template "bookmark"}} Saved <span id="count">{{.Count}}</span></a>
+</div></header>
+<main class="wrap">
+{{if and .Home (ne .Layout 1)}}
+<section class="hero">
+ <a class="cover" href="{{.Feature.URL}}" aria-label="Open {{.Feature.Title}}"><img src="{{.Feature.Image}}" fetchpriority="high" alt=""></a>
+ <div class="story">
+ <div class="caption"><i></i> Featured {{.Singular}}</div>
+ <h1>{{.Feature.Title}}</h1><p class="by">{{.Feature.Credit}} <span>/</span> {{.Feature.Meta}}</p>
+ <a class="pill" href="{{.Feature.URL}}">View {{.Singular}} {{template "arrow"}}</a>
+ <div class="controls"><a href="/?feature={{.Prev}}" aria-label="Previous feature">{{template "arrow"}}</a><a href="/?feature={{.Next}}" aria-label="Next feature">{{template "arrow"}}</a><span>0{{.Number}} <b>/</b> 04</span></div>
+ </div>
+</section>
+{{else if eq .Page "detail"}}
+<a class="back" href="/">{{template "arrow"}} All {{.Root}}</a>
+<section class="detail"><a href="{{.Feature.Image}}" aria-label="Open full image"><img alt="{{.Feature.Title}}" src="{{.Feature.Image}}"></a>
+<article><div class="caption"><i></i>{{.Feature.Tag}}</div><h1>{{.Feature.Title}}</h1>
+<p class="by">{{.Feature.Credit}}</p><p class="description">{{.Feature.Copy}}</p><strong>{{.Feature.Detail}}</strong>
+{{template "save" .Feature}}</article></section>
+{{else if or (eq .Page "about") (eq .Page "missing")}}
+<section class="info"><h1>{{.Heading}}</h1>
+{{if eq .Page "about"}}<p>{{.Intro}}</p>
+<p>Explore the latest {{.Root}} by subject, or use the search bar to find a name. Select the bookmark on any {{.Singular}} to save it in this browser for the next two hours.</p>
+{{else}}<p>This page is unavailable. Find the latest {{.Root}} in the collection.</p>{{end}}
+<a class="pill" href="/">Explore {{template "arrow"}}</a></section>
+{{end}}
+{{if or (eq .Page "collection") (eq .Page "search") (eq .Page "saved") (eq .Page "detail")}}
+<section class="listing">
+<div class="bar">
+{{if eq .Page "detail"}}<h2>More in {{.Feature.Tag}}</h2>{{else}}
+<h2>{{if and .Home (ne .Layout 1)}}Latest {{.Root}}{{else}}{{.Heading}}{{end}}</h2>
+{{if eq .Page "collection"}}
+<div class="tags"><a href="/" {{if not .Filter}}aria-current="true"{{end}}>All</a>{{range .Tags}}<a href="/?type={{.}}" {{if eq . $.Filter}}aria-current="true"{{end}}>{{.}}</a>{{end}}</div>
+{{else if eq .Page "search"}}<a href="/">Clear search ×</a>{{end}}{{end}}
+</div>
+{{if eq .Page "search"}}<p>{{len .Shown}} results for “{{.Search}}”</p>{{end}}
+{{if .Shown}}<div class="grid">{{range .Shown}}
+<article class="tile"><a href="{{.URL}}"><img src="{{.Image}}" loading="lazy" alt=""><div class="copy"><h3>{{.Title}}</h3><p>{{.Credit}}</p><small>{{.Meta}}</small></div><span>{{.Meta}}</span></a>{{template "save" .}}</article>
+{{end}}</div>{{else}}<div class="empty">{{if eq .Page "saved"}}<h3>Your collection is empty</h3><p>Use the bookmark to save {{.Root}} here for this visit.</p>{{else}}<h3>No matches found</h3><p>Try another title or name.</p>{{end}}<a class="pill" href="/">All {{.Root}} {{template "arrow"}}</a></div>{{end}}
+</section>{{end}}
+</main>
+<footer class="wrap"><b>{{.Brand}}</b><a href="/about">About</a><a href="/saved">Saved</a></footer>
+{{if ne .Page "missing"}}<template id="editions"><a href="/archive/{{.Archive}}.json">Previous editions</a></template>{{end}}
+</body></html>
