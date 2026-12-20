@@ -93,7 +93,7 @@ func TestReport(t *testing.T) {
 		req := httptest.NewRequest("GET", fmt.Sprintf("http://example.test/empty/%d", i), nil)
 		s.ServeHTTP(httptest.NewRecorder(), req)
 	}
-	if err := report(&events, &out); err != nil || !strings.Contains(out.String(), "1 alert") || !strings.Contains(out.String(), "distinct_misses") {
+	if err := report(&events, &out); err != nil || !strings.Contains(out.String(), "0 alert, 1 review") || !strings.Contains(out.String(), "distinct_misses") {
 		t.Fatal(err, out.String())
 	}
 }

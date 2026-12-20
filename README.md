@@ -4,6 +4,8 @@
 
 Run a standalone decoy on a dedicated host. The Go server presents a rotating, fictional catalog with search, bookmarks and detail pages. It scores how clients interact with the site, logs JSON events and can send alerts to AOF Tracker. Static assets are bundled in the binary.
 
+**Try it privately.** Set `AOF_MODE=shadow` before starting or deploying. This runs the complete detector with uploads disabled, even if a key is present. Without a key, events stay with your collector. See [what qualifies](#what-qualifies) before turning on sharing.
+
 ## Quickstart
 
 Install Git, Go 1.25 or later and Make. The server uses only the Go standard library.
@@ -21,15 +23,15 @@ Open [the local catalog](http://127.0.0.1:8080/). Try searching or bookmarking a
 
 [Register](https://aoftracker.org/#access) with the honeypot source type, verify your email and [request API approval](https://aoftracker.org/#keys). After approval, generate a key. Load `AOF_API_KEY` from your server's secret manager before starting or deploying. The account controls the source classification.
 
-**A configured key enables submission by default.** With no key, a fresh installation only logs events. When a source window first reaches **alert** (60 points), the server submits the public source IP for [immediate publication](https://aoftracker.org/docs#reports). Visits, reviews, loopback, private and documentation addresses do not qualify.
+Set `AOF_MODE=live` and supply `AOF_API_KEY` to publish qualifying alerts. A configured key defaults to live sharing when the mode is unset. Restart or redeploy to change modes. Shadow events stay local and never enter a replay queue. Check the active mode after a redeploy.
 
 The server sends `POST https://aoftracker.org/api/v1/reports` with bearer authentication. Each observation includes the IP and its type, UTC observation time, detector score as confidence, generic framework `AOF` and tags `behavioral`, `hunt-only` and `aof-go`. The payload omits the host site, request path, cookies, user agent, product claims and visitor identifiers. The IP itself is shared, so confirm that your deployment allows this before setting the key.
 
-HTTP 202 confirms that AOF Tracker processed the batch. Valid reports publish immediately. Each sensor contributes one sighting per IP in each ten-minute UTC window. Repeat alerts extend the time range. New unique indicators may also appear in the public aoftracker.org VirusTotal collection. Enable uploads only for observations you can share publicly.
+HTTP 202 confirms that AOF Tracker processed the batch. Valid reports publish immediately. Each sensor contributes one sighting per IP in each ten-minute UTC window. Repeat alerts extend the time range. New unique indicators may also appear in the public aoftracker.org VirusTotal collection and LevelBlue OTX pulse. Enable uploads only for observations you can share publicly.
 
 On Linux, set a separate random `AOF_SENSOR_SECRET` per installation when multiple sensors share a reporter account. Generate it once with `openssl rand -hex 32` and keep it in the server’s secret store across restarts. The collector sends only a per-IP token. Without this setting the service counts one sensor per reporter and implementation for each IP.
 
-A match can come from a crawler or shared address. Check it against your own telemetry before taking action.
+An authorized tester or a sophisticated scanner can reproduce this behavior. Verify the context in your own telemetry before taking action.
 
 Delivery is best effort. The Go sender uses a bounded in-memory queue and batches up to 50 alerts. Failures are logged without request bodies or keys. The sender pauses after HTTP 429. There is no durable retry queue. For HTTP 401, check the approved key and restart or redeploy after replacing it.
 
@@ -82,25 +84,32 @@ These are five collections combined with four layouts, using 60 original records
 | `AOF_ADDR` | 127.0.0.1:8080 | Native listener. The container listens on 0.0.0.0:8080 internally. |
 | `AOF_PROXY_IP` | Empty | Trust exactly this proxy peer to overwrite X-Real-IP and X-Forwarded-Proto. Otherwise the socket peer is used. |
 
-## Reading events
+## What qualifies
 
-The detector uses up to 64 recent dynamic observations in the last 60 seconds of a ten-minute source window. The source ID is keyed and changes each window. Static assets, HEAD and declared prefetch contribute no points. Browser receipts supply context only. The table gives initial heuristic weights, applied once per reason while the evidence is present.
+A visit gets a short-lived synthetic catalog token in its script and a separate record ID in the inactive archive. The server binds both to the signed visit, host, address and ten-minute window. It keeps at most eight challenge sessions in each source window. Visitors that discard cookies can be missed. The regular search, bookmark and browsing controls do not exercise the restricted operation.
 
-| Evidence | Points | Interpretation |
-| --- | ---: | --- |
-| inactive_link | 35 | Retrieved an issued reference from an inert HTML fragment |
-| script_reference | 35 | Retrieved the issued feed reference in the application script |
-| linked_manifest | 35 | Followed a subsequent reference issued by either resource |
-| distinct_misses | 30 | Six or more distinct paths returned 404 |
-| query_variation | 30 | Eight or more distinct queries on one path, excluding normal controls |
-| repeated_rejections | 30 | At least 12 client errors with breadth across paths, queries or methods |
-| method_variation | 20 | At least three methods with three or more client errors |
-| path_breadth | 15 | At least 16 distinct paths |
-| request_burst | 15 | At least 12 requests in five seconds |
+| Observed behavior | Result |
+| --- | --- |
+| Page view, script download, HEAD or declared prefetch | No upload |
+| Link or manifest traversal, repeated misses or client error signals | Local context or review, at most 55 points |
+| Use of the issued token for a preview | Local review, 75 points |
+| Attempt at the restricted operation using the same token and an independently obtained record ID within 60 seconds of both discoveries | Always denied with HTTP 403. The first qualifying attempt scores 90 and can report in live mode. |
 
-Scores are capped at 100. Review starts at 30 and alert starts at 60. The first rise to a new level above the previous window peak sets `escalated`. The score is a triage aid, never a probability or a blocking decision. A crawler or link inspection service can produce an alert. Slow clients, rotating addresses and clients that use only visible features can go unnoticed. Traffic behind a shared address can be combined.
+The JWT-shaped value consists of random synthetic data. It has no signing key, grants no permissions and is never accepted by a production service. The only response to a restricted attempt is a denial. A score is a triage weight, not a probability. No volume of passive requests can qualify. Events with `qualified=true` and `local_only=true` are useful for shadow validation.
 
-The post-processing function in [attribution.go](internal/site/attribution.go) reads product signatures. It labels explicit Strix, PentAGI and ARTEX product tokens in the client-supplied user agent. Anyone can supply or omit them. The label is saved as `unverified_product`. The app omits the raw user agent, IP, request path, query values, cookies and request bodies from its events. Temporary history uses keyed path and query identifiers. It never runs input, proxies requests or asks for credentials.
+The [bundled address list](internal/site/crawlers.json) covers published [OpenAI](https://developers.openai.com/api/docs/bots), [Google](https://developers.google.com/crawling/docs/crawlers-fetchers/verify-google-requests) and [Bing](https://www.bing.com/toolbox/bingbot.json) crawler ranges. To refresh a pinned installation run `python3 scripts/update-crawlers.py` and rebuild or redeploy. The list has a check date and can go stale. It does not identify every scanner. Requests never trigger an external IP lookup. Set `AOF_EXCLUDE_CIDRS` to a comma-separated list of trusted monitor or test networks to exclude from reporting.
+
+## Attribution stays local
+
+The `behavior` field summarizes first observations of the script, links, manifest, token use and denied action. It records coarse time gaps and a broad client family. A plus sign indicates a client change. The `unverified_product` field is a claim from the client. Neither field affects detection, and neither goes to AOF Tracker. Public reports keep the generic `AOF` label.
+
+To compare local alerts against **independently labeled** lab data, save the JSON events as one object per line and run the optional offline helper. Use non-framework test traffic that exercises the entire decoy as a control.
+
+```sh
+python3 scripts/attribute.py ARTEX=lab.jsonl CONTROL=control.jsonl < events.jsonl
+```
+
+The helper leaves the candidate unknown unless a fingerprint matches at least three separate labeled sessions, a qualifying control set is present and no other label or control shares that fingerprint. Never use the result alone to attribute an incident. No trained framework profiles ship with the collector.
 
 ## Development
 

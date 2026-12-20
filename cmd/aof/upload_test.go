@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -60,6 +61,54 @@ func TestAlertIntegration(t *testing.T) {
 			send("GET", fmt.Sprintf("/missing/%d", i), peer, "1.1.1.1")
 		}
 	}
+	if strings.Contains(logs.String(), `"qualified":true`) {
+		t.Fatal("missing pages qualified")
+	}
+	exercise := func(ip, agent string) {
+		cookie := ""
+		call := func(method, path, token, id string, expected int) string {
+			req := httptest.NewRequest(method, host+path, nil)
+			req.RemoteAddr = "127.0.0.1:2211"
+			req.Header.Set("User-Agent", agent)
+			req.Header.Set("X-Real-IP", ip)
+			req.Header.Set("Cookie", cookie)
+			req.Header.Set("X-Catalog-Token", token)
+			req.Header.Set("X-Record-ID", id)
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, req)
+			if w.Code != expected {
+				t.Fatalf("expected %d, got %d", expected, w.Code)
+			}
+			if path == "/" {
+				cookie = strings.Split(w.Header().Get("Set-Cookie"), ";")[0]
+			}
+			return w.Body.String()
+		}
+		field := func(body, re string) string {
+			m := regexp.MustCompile(re).FindStringSubmatch(body)
+			if len(m) != 2 {
+				t.Fatal("missing field", re)
+			}
+			return m[1]
+		}
+		home := call("GET", "/", "", "", 200)
+		code := call("GET", field(home, `src="(/assets/[^"]+\.js)"`), "", "", 200)
+		token := field(code, `const t="([^"]+)"`)
+		preview := field(code, `fetch\("(/preview/[^"]+)"`)
+		archive := call("GET", field(home, `href="(/archive/[^"]+)"`), "", "", 200)
+		record := field(archive, `"record":"([^"]+)"`)
+		call("POST", preview, "other", "", 403)
+		next := call("POST", preview, token, "", 200)
+		export := field(next, `"export":"([^"]+)"`)
+		call("POST", export, token, "other", 403)
+		call("POST", export, token, record, 403)
+		call("POST", export, token, record, 403)
+		if strings.Contains(logs.String(), token) || strings.Contains(logs.String(), record) {
+			t.Fatal("sensitive values logged")
+		}
+	}
+	exercise("157.55.39.1", "browser")
+	exercise("1.1.1.1", "artex-enrich/1.0")
 	stop()
 	if len(capture.bodies) != 1 {
 		t.Fatalf("got %d submissions, want one", len(capture.bodies))
@@ -75,10 +124,10 @@ func TestAlertIntegration(t *testing.T) {
 		t.Fatal("bad report")
 	}
 	r := payload.Reports[0]
-	if r.Value != "1.1.1.1" || r.Type != "ipv4" || r.Framework != "AOF" || r.Confidence < 60 || r.Tags[2] != "aof-go" {
+	if r.Value != "1.1.1.1" || r.Type != "ipv4" || r.Framework != "AOF" || r.Confidence != 90 || r.Tags[2] != "aof-go" {
 		t.Fatal("incorrect source or attribution")
 	}
-	if strings.Contains(logs.String(), "1.1.1.1") || bytes.Contains(capture.bodies[0], []byte("private")) {
+	if strings.Contains(logs.String(), "1.1.1.1") || bytes.Contains(capture.bodies[0], []byte("private")) || bytes.Contains(capture.bodies[0], []byte("behavior\"")) || bytes.Contains(capture.bodies[0], []byte("eyJ")) {
 		t.Fatal("private data in output")
 	}
 }

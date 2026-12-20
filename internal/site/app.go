@@ -48,6 +48,8 @@ func New(secret, sites, pin, hours string) (*Engine, error) {
 
 type Engine struct{ Config }
 type Request struct {
+	Canary, Record, Agent                   string
+	Excluded                                bool
 	Host, Peer, Method, Path, Query, Cookie string
 	Secure, Prefetch                        bool
 	Time                                    int64
@@ -145,6 +147,30 @@ func (a *Engine) Handle(r Request, s *State) Reply {
 	track := !r.Prefetch && r.Method != "HEAD"
 	route := "missing"
 	var out Reply
+	// Only a visit with a server-issued cookie can join independent branches.
+	// Bound challenge state while separating simultaneous visits behind NAT.
+	owner := a.token("session", source, v.ID)
+	var proof *Proof
+	if known && track {
+		proof = s.Proofs[owner]
+		if proof == nil && get && s.Issued&docIssued != 0 && (r.Path == "/assets/"+ref("ui")+".js" || r.Path == "/archive/"+ref("archive")+".json") {
+			if s.Proofs == nil {
+				s.Proofs = make(map[string]*Proof)
+			}
+			if len(s.Proofs) >= 8 {
+				var oldest string
+				for k, p := range s.Proofs {
+					if oldest == "" || p.Opened < s.Proofs[oldest].Opened {
+						oldest = k
+					}
+				}
+				delete(s.Proofs, oldest)
+			}
+			proof = NewProof(owner, r.Time)
+			s.Proofs[owner] = proof
+		}
+	}
+	presented, complete := false, false
 	switch {
 	case len(r.Path)+len(r.Query) > 4096:
 		route = "size"
@@ -157,7 +183,22 @@ func (a *Engine) Handle(r Request, s *State) Reply {
 		if track {
 			s.Issued |= scriptIssued
 		}
-		out = respond(200, "text/javascript; charset=utf-8", browserScript(ref("receipt"), ref("feed")))
+		code := browserScript(ref("receipt"), ref("feed"))
+		if proof != nil {
+			code += proof.Script("/preview/" + ref("preview"))
+		}
+		out = respond(200, "text/javascript; charset=utf-8", code)
+	case track && r.Method == "POST" && proof != nil && r.Path == "/preview/"+ref("preview"):
+		route = "preview"
+		out = respond(403, plain, "Forbidden")
+		if s.Issued&scriptIssued != 0 && proof.Present(owner, r.Canary, r.Time) {
+			presented = true
+			out = jsonReply(Preview("/exports/" + ref("export")))
+		}
+	case track && r.Method == "POST" && proof != nil && r.Path == "/exports/"+ref("export"):
+		route = "export"
+		complete = proof.Complete(owner, r.Canary, r.Record, r.Time)
+		out = respond(403, plain, "Forbidden")
 	case r.Method == "POST" && s.Issued&scriptIssued != 0 && (r.Path == "/views/"+ref("receipt") || r.Path == "/activity/"+ref("receipt")):
 		route = "view"
 		if strings.HasPrefix(r.Path, "/activity/") {
@@ -172,7 +213,11 @@ func (a *Engine) Handle(r Request, s *State) Reply {
 		if track {
 			s.Issued |= manifestIssued
 		}
-		out = jsonReply(map[string]any{"edition": epoch, "collection": brands[id-1], "manifest": "/editions/" + ref("manifest") + ".json"})
+		data := map[string]any{"edition": epoch, "collection": brands[id-1], "manifest": "/editions/" + ref("manifest") + ".json"}
+		if route == "archive" && proof != nil {
+			data["record"] = proof.Discover(r.Time)
+		}
+		out = jsonReply(data)
 	case get && s.Issued&manifestIssued != 0 && r.Path == "/editions/"+ref("manifest")+".json":
 		route = "manifest"
 		out = jsonReply(map[string]any{"edition": epoch, "records": catalog(id, seed, epoch).Items})
@@ -225,6 +270,17 @@ func (a *Engine) Handle(r Request, s *State) Reply {
 		o.Query = a.number("query", source, r.Query)
 	}
 	e := s.Observe(o)
+	if proof != nil {
+		proof.Excluded = proof.Excluded || r.Excluded
+		e.Decision(presented, complete, proof.Excluded)
+		if route != "preview" && route != "export" || presented || complete {
+			proof.Note(route, r.Time, r.Agent)
+		}
+		e.Behavior = proof.Fingerprint()
+	}
+	if presented || complete {
+		s.Peak = max(s.Peak, e.Score)
+	}
 	e.Site = id
 	e.Source = source
 	out.Event = &e

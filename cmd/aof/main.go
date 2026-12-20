@@ -93,7 +93,8 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie("visit"); err == nil {
 		cookie = c.Value
 	}
-	req := site.Request{Host: strings.ToLower(r.Host), Peer: ip.Unmap().String(), Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery,
+	req := site.Request{Agent: r.UserAgent(), Canary: r.Header.Get("X-Catalog-Token"), Record: r.Header.Get("X-Record-ID"),
+		Excluded: site.Crawler(ip) || s.sender.Suppressed(ip), Host: strings.ToLower(r.Host), Peer: ip.Unmap().String(), Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery,
 		Cookie: cookie, Secure: secure, Prefetch: strings.Contains(strings.ToLower(r.Header.Get("Sec-Purpose")+" "+r.Header.Get("Purpose")), "prefetch")}
 	p := s.acquire(s.app.Key(req), site.Now())
 	var out site.Reply
@@ -105,6 +106,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 	site.Attribute(out.Event, r.UserAgent())
 	if out.Event != nil {
+		out.Event.LocalOnly = out.Event.Qualified && s.sender == nil
 		s.sender.Observe(ip, *out.Event)
 	}
 	s.logMu.Lock()

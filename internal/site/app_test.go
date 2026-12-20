@@ -179,7 +179,7 @@ func TestIssuedReferences(t *testing.T) {
 		}
 		r.Path = path(t, one.Body, `"manifest":"([^"]+)"`)
 		two := a.Handle(r, s)
-		if two.Event.Level != "alert" || !two.Event.Escalated || two.Status != 200 || !slices.Contains(two.Event.Reasons, "linked_manifest") {
+		if two.Event.Level != "review" || two.Event.Escalated || two.Status != 200 || !slices.Contains(two.Event.Reasons, "linked_manifest") {
 			t.Fatal(two.Event)
 		}
 		if strings.Contains(two.Body, "score") || strings.Contains(two.Body, "alert") {
@@ -197,7 +197,7 @@ func TestDetectorBoundaries(t *testing.T) {
 	for i := 0; i < 12; i++ {
 		o.Path = uint64(i)
 		e := s.Observe(o)
-		if (i < 5 && e.Score != 0) || (i == 5 && e.Level != "review") || (i == 11 && e.Level != "alert") {
+		if (i < 5 && e.Score != 0) || (i == 5 && e.Level != "review") || (i == 11 && e.Level != "review") {
 			t.Fatal(i, e)
 		}
 	}
@@ -243,7 +243,7 @@ func TestNormalNavigation(t *testing.T) {
 	for i := 0; i < 12; i++ {
 		r.Query = "variation=" + strconv.Itoa(i)
 		got := a.Handle(r, s)
-		if i == 11 && got.Event.Level != "alert" {
+		if i == 11 && got.Event.Level != "review" {
 			t.Fatal(got.Event)
 		}
 	}
