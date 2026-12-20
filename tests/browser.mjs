@@ -4,11 +4,12 @@ import { once } from "node:events";
 import assert from "node:assert/strict";
 import {randomBytes} from "node:crypto";
 const browser = await chromium.launch(process.env.CHROME ? {executablePath:process.env.CHROME} : {channel:"chrome"});
-let native;
+let native, events="";
 try {
   let url = process.env.TEST_URL;
   if (!url) {
-    native = spawn("./dist/aof", [], {env:{AOF_SITE:"1",AOF_SECRET:randomBytes(32).toString("hex"),AOF_ADDR:"127.0.0.1:0"}});
+    native = spawn("./dist/aof", [], {env:{AOF_MODE:"shadow",AOF_SITE:"1",AOF_SECRET:randomBytes(32).toString("hex"),AOF_ADDR:"127.0.0.1:0"}});
+    native.stdout.on("data", data=>events+=data);
     const [line] = await once(native.stderr,"data");
     url = String(line).match(/http:\/\/127.0.0.1:\d+/)[0];
   }
@@ -47,6 +48,15 @@ try {
     assert.deepEqual(errors,[]);
     await page.close();
     console.log("Passed at",width,"px");
+  }
+  if (native) {
+    const closed=once(native,"close");
+    native.kill();
+    await closed;
+    native=undefined;
+    const rows=events.trim().split("\n").map(line=>JSON.parse(line));
+    assert(rows.some(e=>e.route==="script") && rows.some(e=>e.route==="save"));
+    assert(rows.every(e=>!e.qualified && !e.shadow_candidate && e.level==="observe"));
   }
 } finally {
   native?.kill();

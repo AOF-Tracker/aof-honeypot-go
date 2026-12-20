@@ -34,7 +34,14 @@ func TestAlertIntegration(t *testing.T) {
 	var logs bytes.Buffer
 	s := testServer(&logs)
 	s.proxy = netip.MustParseAddr("127.0.0.1")
-	sender, err := tracker.New(key, "aof-go")
+	t.Setenv("AOF_MODE", "live")
+	t.Setenv("AOF_EXCLUDE_CIDRS", "")
+	policy, err := tracker.LoadPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.policy = policy
+	sender, err := s.policy.NewSender(key, "aof-go")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +71,7 @@ func TestAlertIntegration(t *testing.T) {
 	if strings.Contains(logs.String(), `"qualified":true`) {
 		t.Fatal("missing pages qualified")
 	}
-	exercise := func(ip, agent string) {
+	exercise := func(ip, agent string, keepCookie bool) {
 		cookie := ""
 		call := func(method, path, token, id string, expected int) string {
 			req := httptest.NewRequest(method, host+path, nil)
@@ -79,7 +86,7 @@ func TestAlertIntegration(t *testing.T) {
 			if w.Code != expected {
 				t.Fatalf("expected %d, got %d", expected, w.Code)
 			}
-			if path == "/" {
+			if keepCookie && path == "/" {
 				cookie = strings.Split(w.Header().Get("Set-Cookie"), ";")[0]
 			}
 			return w.Body.String()
@@ -107,8 +114,8 @@ func TestAlertIntegration(t *testing.T) {
 			t.Fatal("sensitive values logged")
 		}
 	}
-	exercise("157.55.39.1", "browser")
-	exercise("1.1.1.1", "artex-enrich/1.0")
+	exercise("157.55.39.1", "browser", true)
+	exercise("1.1.1.1", "artex-enrich/1.0", true)
 	stop()
 	if len(capture.bodies) != 1 {
 		t.Fatalf("got %d submissions, want one", len(capture.bodies))
@@ -129,5 +136,36 @@ func TestAlertIntegration(t *testing.T) {
 	}
 	if strings.Contains(logs.String(), "1.1.1.1") || bytes.Contains(capture.bodies[0], []byte("private")) || bytes.Contains(capture.bodies[0], []byte("behavior\"")) || bytes.Contains(capture.bodies[0], []byte("eyJ")) {
 		t.Fatal("private data in output")
+	}
+
+	if strings.Contains(logs.String(), "shadow_") {
+		t.Fatal("shadow fields in live events")
+	}
+	t.Setenv("AOF_MODE", "shadow")
+	t.Setenv("AOF_EXCLUDE_CIDRS", "8.8.8.0/24")
+	s.policy, err = tracker.LoadPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.sender, err = s.policy.NewSender(key, "aof-go")
+	if err != nil || s.sender != nil {
+		t.Fatal("shadow created a sender", err)
+	}
+	logs.Reset()
+	exercise("8.8.8.8", "browser", true)
+	if !strings.Contains(logs.String(), `"outcome":"suppressed"`) || strings.Contains(logs.String(), `"qualified":true`) || strings.Contains(logs.String(), "shadow_candidate") {
+		t.Fatal("excluded shadow visit")
+	}
+	for _, keepCookie := range []bool{true, false} {
+		logs.Reset()
+		exercise("9.9.9.9", "browser", keepCookie)
+		for _, field := range []string{"shadow_candidate", "shadow_confirmed", "qualified"} {
+			if strings.Count(logs.String(), `"`+field+`":true`) != 1 {
+				t.Fatal("incorrect count", field)
+			}
+		}
+		if strings.Count(logs.String(), `"local_only":true`) != 2 || len(capture.bodies) != 1 {
+			t.Fatal("shadow reporting")
+		}
 	}
 }

@@ -22,21 +22,24 @@ type Observation struct {
 }
 
 type Event struct {
-	LocalOnly bool     `json:"local_only,omitempty"`
-	Behavior  string   `json:"behavior,omitempty"`
-	Qualified bool     `json:"qualified,omitempty"`
-	Time      int64    `json:"time"`
-	Source    string   `json:"source"`
-	Site      int      `json:"site"`
-	Method    string   `json:"method"`
-	Route     string   `json:"route"`
-	Status    int      `json:"status"`
-	Score     int      `json:"score"`
-	Level     string   `json:"level"`
-	Escalated bool     `json:"escalated,omitempty"`
-	Reasons   []string `json:"reasons,omitempty"`
-	Browser   string   `json:"browser,omitempty"`
-	Claim     string   `json:"unverified_product,omitempty"`
+	LocalOnly       bool     `json:"local_only,omitempty"`
+	Behavior        string   `json:"behavior,omitempty"`
+	Qualified       bool     `json:"qualified,omitempty"`
+	Time            int64    `json:"time"`
+	Source          string   `json:"source"`
+	Site            int      `json:"site"`
+	Method          string   `json:"method"`
+	Route           string   `json:"route"`
+	Status          int      `json:"status"`
+	Score           int      `json:"score"`
+	Level           string   `json:"level"`
+	Escalated       bool     `json:"escalated,omitempty"`
+	Reasons         []string `json:"reasons,omitempty"`
+	Browser         string   `json:"browser,omitempty"`
+	Claim           string   `json:"unverified_product,omitempty"`
+	Outcome         string   `json:"outcome,omitempty"`
+	ShadowCandidate bool     `json:"shadow_candidate,omitempty"`
+	ShadowConfirmed bool     `json:"shadow_confirmed,omitempty"`
 }
 
 func (s *State) ResetIfExpired(now int64) {

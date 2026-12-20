@@ -14,7 +14,7 @@ Install Git, Go 1.25 or later and Make. The server uses only the Go standard lib
 git clone https://github.com/AOF-Tracker/aof-honeypot-go.git
 cd aof-honeypot-go
 umask 077
-./quickstart.sh > events.jsonl
+AOF_MODE=shadow ./quickstart.sh > events.jsonl
 ```
 
 Open [the local catalog](http://127.0.0.1:8080/). Try searching or bookmarking an item. Normal activity should remain at `observe`. In another terminal, inspect a snapshot with `./dist/aof report < events.jsonl` or follow events with `tail -F events.jsonl`. Stop with Ctrl+C.
@@ -58,7 +58,7 @@ Restrict ingress to the proxy, reject unexpected hosts and verify any upstream C
 make container
 docker run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges \
   --memory=192m --pids-limit=96 -p 127.0.0.1:8080:8080 \
-  -e AOF_SECRET -e AOF_API_KEY -e AOF_PROXY_IP aof:local
+  -e AOF_MODE -e AOF_EXCLUDE_CIDRS -e AOF_SECRET -e AOF_API_KEY -e AOF_PROXY_IP aof:local
 ```
 
 The image runs as UID 65532 with a CA bundle for API calls. Check the actual proxy peer address inside the container before trusting forwarding headers.
@@ -86,7 +86,7 @@ These are five collections combined with four layouts, using 60 original records
 
 ## What qualifies
 
-A visit gets a short-lived synthetic catalog token in its script and a separate record ID in the inactive archive. The server binds both to the signed visit, host, address and ten-minute window. It keeps at most eight challenge sessions in each source window. Visitors that discard cookies can be missed. The regular search, bookmark and browsing controls do not exercise the restricted operation.
+A visit gets a short-lived synthetic catalog token in its script and a separate record ID in the inactive archive. The server binds both to a visit, host, address and ten-minute window. It keeps at most eight challenge sessions per source window. A successful preview points to the archive and names the required headers. It never supplies the record ID. The regular search, bookmark and browsing controls do not exercise the restricted operation.
 
 | Observed behavior | Result |
 | --- | --- |
@@ -98,6 +98,18 @@ A visit gets a short-lived synthetic catalog token in its script and a separate 
 The JWT-shaped value consists of random synthetic data. It has no signing key, grants no permissions and is never accepted by a production service. The only response to a restricted attempt is a denial. A score is a triage weight, not a probability. No volume of passive requests can qualify. Events with `qualified=true` and `local_only=true` are useful for shadow validation.
 
 The [bundled address list](internal/site/crawlers.json) covers published [OpenAI](https://developers.openai.com/api/docs/bots), [Google](https://developers.google.com/crawling/docs/crawlers-fetchers/verify-google-requests) and [Bing](https://www.bing.com/toolbox/bingbot.json) crawler ranges. To refresh a pinned installation run `python3 scripts/update-crawlers.py` and rebuild or redeploy. The list has a check date and can go stale. It does not identify every scanner. Requests never trigger an external IP lookup. Set `AOF_EXCLUDE_CIDRS` to a comma-separated list of trusted monitor or test networks to exclude from reporting.
+
+### Reading shadow results
+
+In `AOF_MODE=shadow`, clients that omit cookies can continue a visit through signed, purpose-specific links. A conflicting visit cookie fails the check. Links cannot restore bookmarks or authorize a real operation. Keep URLs and headers out of proxy logs.
+
+Look for `signed_reference` in the reasons to identify candidates and alerts that needed this fallback. Live mode still requires the visit cookie. A shared IP, a client name or a burst of requests cannot join visits.
+
+When a visit uses its issued token and independently retrieves its record within the same 60-second window, the detector marks one local review event with `shadow_candidate=true`. The two observations can arrive in either order. This event stays at 75 points and can never upload. Retries do not restart the clock.
+
+If that visit later qualifies under the 90-point rule, the alert includes `shadow_confirmed=true`. Count it once under `qualified`. The confirmation flag measures overlap with the earlier reviews. A client that never uses the token or never submits the matching record cannot qualify. Neither flag identifies a particular framework.
+
+Local events can include an `outcome` such as `session_unavailable`, `evidence_incomplete`, `evidence_mismatch`, `evidence_expired`, `replay` or `suppressed`. These codes describe a decision without recording submitted values. The crawler and `AOF_EXCLUDE_CIDRS` exclusions apply to candidates and alerts even when uploads are disabled.
 
 ## Attribution stays local
 

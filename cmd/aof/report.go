@@ -22,19 +22,31 @@ func report(in io.Reader, out io.Writer) error {
 	}
 	rows := map[string]*summary{}
 	scan := bufio.NewScanner(in)
-	total := 0
+	total, candidates, confirmed := 0, 0, 0
+	outcomes := map[string]int{}
 	for scan.Scan() {
 		var e site.Event
 		if err := json.Unmarshal(scan.Bytes(), &e); err != nil || len(e.Source) != 24 || e.Level == "" {
 			return fmt.Errorf("expected an application JSON event on line %d", total+1)
 		}
 		total++
+		if e.ShadowCandidate {
+			candidates++
+		}
+		if e.ShadowConfirmed {
+			confirmed++
+		}
+		switch e.Outcome {
+		case "session_unavailable", "evidence_incomplete", "evidence_mismatch", "evidence_expired", "replay", "suppressed":
+			outcomes[e.Outcome]++
+		}
 		s := rows[e.Source]
 		if s == nil {
 			s = &summary{peak: e}
 			rows[e.Source] = s
 		}
-		if e.Score > s.peak.Score {
+		if e.Score > s.peak.Score || (e.Score == s.peak.Score &&
+			((e.Qualified && !s.peak.Qualified) || (e.ShadowCandidate && !s.peak.ShadowCandidate))) {
 			s.peak = e
 		}
 		s.count++
@@ -60,6 +72,17 @@ func report(in io.Reader, out io.Writer) error {
 		return strings.Compare(a.peak.Source, b.peak.Source)
 	})
 	fmt.Fprintf(out, "%d requests in %d source windows. %d alert, %d review, %d observe.\n", total, len(rows), levels["alert"], levels["review"], levels["observe"])
+	if candidates+confirmed > 0 {
+		fmt.Fprintf(out, "Shadow review events %d, confirmed within qualified alerts %d.\n", candidates, confirmed)
+	}
+	var codes []string
+	for code := range outcomes {
+		codes = append(codes, code)
+	}
+	slices.Sort(codes)
+	for _, code := range codes {
+		fmt.Fprintf(out, "%s %d\n", code, outcomes[code])
+	}
 	if len(ranked) == 0 {
 		return nil
 	}

@@ -31,6 +31,7 @@ type entry struct {
 	last  int64 // protected by cache mutex
 }
 type server struct {
+	policy tracker.Policy
 	sender *tracker.Sender
 	app    *site.Engine
 	log    *json.Encoder
@@ -94,7 +95,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		cookie = c.Value
 	}
 	req := site.Request{Agent: r.UserAgent(), Canary: r.Header.Get("X-Catalog-Token"), Record: r.Header.Get("X-Record-ID"),
-		Excluded: site.Crawler(ip) || s.sender.Suppressed(ip), Host: strings.ToLower(r.Host), Peer: ip.Unmap().String(), Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery,
+		Shadow: s.policy.Shadow, Excluded: site.Crawler(ip) || s.policy.Suppressed(ip), Host: strings.ToLower(r.Host), Peer: ip.Unmap().String(), Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery,
 		Cookie: cookie, Secure: secure, Prefetch: strings.Contains(strings.ToLower(r.Header.Get("Sec-Purpose")+" "+r.Header.Get("Purpose")), "prefetch")}
 	p := s.acquire(s.app.Key(req), site.Now())
 	var out site.Reply
@@ -106,7 +107,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 	site.Attribute(out.Event, r.UserAgent())
 	if out.Event != nil {
-		out.Event.LocalOnly = out.Event.Qualified && s.sender == nil
+		out.Event.LocalOnly = out.Event.LocalOnly || (out.Event.Qualified && s.sender == nil)
 		s.sender.Observe(ip, *out.Event)
 	}
 	s.logMu.Lock()
@@ -153,7 +154,11 @@ func main() {
 		log.Fatal(err)
 	}
 	s := &server{app: app, peers: make(map[string]*list.Element), log: json.NewEncoder(os.Stdout)}
-	s.sender, err = tracker.New(os.Getenv("AOF_API_KEY"), "aof-go")
+	s.policy, err = tracker.LoadPolicy()
+	if err != nil {
+		log.Fatal(err)
+	}
+	s.sender, err = s.policy.NewSender(os.Getenv("AOF_API_KEY"), "aof-go")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -172,7 +177,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	log.Printf("listening on http://%s, AOF reporting enabled=%t", listener.Addr(), s.sender != nil)
+	log.Printf("listening on http://%s, AOF reporting enabled=%t, shadow=%t", listener.Addr(), s.sender != nil, s.policy.Shadow)
 	go func() {
 		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatal(err)

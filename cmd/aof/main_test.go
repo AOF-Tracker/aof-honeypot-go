@@ -97,3 +97,26 @@ func TestReport(t *testing.T) {
 		t.Fatal(err, out.String())
 	}
 }
+
+func TestReportReviewOverlap(t *testing.T) {
+	var events, out bytes.Buffer
+	for _, e := range []site.Event{
+		{Score: 75, Level: "review", ShadowCandidate: true},
+		{Score: 90, Level: "review", Outcome: "suppressed"},
+		{Score: 90, Level: "alert", Qualified: true, ShadowConfirmed: true},
+		{Score: 55, Level: "review", Outcome: "replay"},
+	} {
+		e.Source = strings.Repeat("b", 24)
+		if err := json.NewEncoder(&events).Encode(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := report(&events, &out); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"1 alert, 0 review", "Shadow review events 1, confirmed within qualified alerts 1", "suppressed 1", "replay 1"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %s", want)
+		}
+	}
+}

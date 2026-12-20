@@ -13,24 +13,24 @@ func TestCanaryPolicy(t *testing.T) {
 	if a.Record == b.Record || a.Token == b.Token || strings.Count(a.Token, ".") != 2 {
 		t.Fatal("canaries must be independent")
 	}
-	if a.Present("visit", b.Token, 101) || a.Present("other", a.Token, 101) || a.Complete("visit", a.Token, a.Record, 101) {
+	if a.Present("visit", b.Token, 101) || a.Present("other", a.Token, 101) || a.Complete("visit", a.Token, a.Record, 101) == "matched" {
 		t.Fatal("unissued, copied or incomplete proof")
 	}
-	if !a.Present("visit", a.Token, 102) || a.Complete("visit", a.Token, a.Record, 103) {
+	if !a.Present("visit", a.Token, 102) || a.Complete("visit", a.Token, a.Record, 103) == "matched" {
 		t.Fatal("need independent record")
 	}
 	a.Discover(104)
-	if a.Complete("visit", b.Token, a.Record, 104) || a.Complete("visit", a.Token, b.Record, 104) || a.Complete("other", a.Token, a.Record, 104) {
+	if a.Complete("visit", b.Token, a.Record, 104) == "matched" || a.Complete("visit", a.Token, b.Record, 104) == "matched" || a.Complete("other", a.Token, a.Record, 104) == "matched" {
 		t.Fatal("mixed sessions")
 	}
-	if !a.Complete("visit", a.Token, a.Record, 161) || a.Complete("visit", a.Token, a.Record, 161) {
+	if a.Complete("visit", a.Token, a.Record, 161) != "matched" || a.Complete("visit", a.Token, a.Record, 161) == "matched" {
 		t.Fatal("expected exactly one decision")
 	}
 	b.Discover(101)
 	b.Present("visit", b.Token, 103)
 	b.Discover(155)
 	b.Present("visit", b.Token, 160)
-	if b.Complete("visit", b.Token, b.Record, 161) || b.Present("visit", b.Token, 700) {
+	if b.Complete("visit", b.Token, b.Record, 161) == "matched" || b.Present("visit", b.Token, 700) {
 		t.Fatal("replay extended lifetime")
 	}
 }

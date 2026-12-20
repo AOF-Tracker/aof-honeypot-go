@@ -49,7 +49,7 @@ func New(secret, sites, pin, hours string) (*Engine, error) {
 type Engine struct{ Config }
 type Request struct {
 	Canary, Record, Agent                   string
-	Excluded                                bool
+	Excluded, Shadow                        bool
 	Host, Peer, Method, Path, Query, Cookie string
 	Secure, Prefetch                        bool
 	Time                                    int64
@@ -147,30 +147,21 @@ func (a *Engine) Handle(r Request, s *State) Reply {
 	track := !r.Prefetch && r.Method != "HEAD"
 	route := "missing"
 	var out Reply
-	// Only a visit with a server-issued cookie can join independent branches.
-	// Bound challenge state while separating simultaneous visits behind NAT.
-	owner := a.token("session", source, v.ID)
+	links, owner, bound := a.visitReferences(r, source, v.ID, known)
 	var proof *Proof
-	if known && track {
+	if bound && track {
 		proof = s.Proofs[owner]
-		if proof == nil && get && s.Issued&docIssued != 0 && (r.Path == "/assets/"+ref("ui")+".js" || r.Path == "/archive/"+ref("archive")+".json") {
-			if s.Proofs == nil {
-				s.Proofs = make(map[string]*Proof)
-			}
-			if len(s.Proofs) >= 8 {
-				var oldest string
-				for k, p := range s.Proofs {
-					if oldest == "" || p.Opened < s.Proofs[oldest].Opened {
-						oldest = k
-					}
-				}
-				delete(s.Proofs, oldest)
-			}
-			proof = NewProof(owner, r.Time)
-			s.Proofs[owner] = proof
+		if proof == nil && r.Method == "GET" && s.Issued&docIssued != 0 && len(r.Path)+len(r.Query) <= 4096 &&
+			(r.Path == links.scriptPath() || r.Path == links.archivePath()) {
+			proof = s.openProof(owner, r.Time)
 		}
 	}
 	presented, complete := false, false
+	outcome := ""
+	if track && r.Method == "POST" && proof == nil &&
+		(r.Path == links.preview || r.Path == links.export) {
+		outcome = "session_unavailable"
+	}
 	switch {
 	case len(r.Path)+len(r.Query) > 4096:
 		route = "size"
@@ -178,26 +169,41 @@ func (a *Engine) Handle(r Request, s *State) Reply {
 	case get && r.Path == "/robots.txt":
 		route = "robots"
 		out = respond(200, plain, "User-agent: *\nDisallow: /saved\n")
-	case get && r.Path == "/assets/"+ref("ui")+".js" && s.Issued&docIssued != 0:
+	case get && r.Path == links.scriptPath() && s.Issued&docIssued != 0:
 		route = "script"
 		if track {
 			s.Issued |= scriptIssued
 		}
 		code := browserScript(ref("receipt"), ref("feed"))
 		if proof != nil {
-			code += proof.Script("/preview/" + ref("preview"))
+			if !proof.ScriptIssued && !known {
+				proof.ByReference = true
+			}
+			proof.ScriptIssued = true
+			code += proof.Script(links.preview)
 		}
 		out = respond(200, "text/javascript; charset=utf-8", code)
-	case track && r.Method == "POST" && proof != nil && r.Path == "/preview/"+ref("preview"):
+	case track && r.Method == "POST" && proof != nil && r.Path == links.preview:
 		route = "preview"
 		out = respond(403, plain, "Forbidden")
-		if s.Issued&scriptIssued != 0 && proof.Present(owner, r.Canary, r.Time) {
+		repeat := proof.Presented != 0
+		switch {
+		case !proof.ScriptIssued || r.Canary == "":
+			outcome = "evidence_incomplete"
+		case !proof.Present(owner, r.Canary, r.Time):
+			outcome = "evidence_mismatch"
+		default:
+			outcome = "token_accepted"
+			if repeat {
+				outcome = "replay"
+			}
 			presented = true
-			out = jsonReply(Preview("/exports/" + ref("export")))
+			out = jsonReply(Preview(links.export, links.archivePath()))
 		}
-	case track && r.Method == "POST" && proof != nil && r.Path == "/exports/"+ref("export"):
+	case track && r.Method == "POST" && proof != nil && r.Path == links.export:
 		route = "export"
-		complete = proof.Complete(owner, r.Canary, r.Record, r.Time)
+		outcome = proof.Complete(owner, r.Canary, r.Record, r.Time)
+		complete = outcome == "matched"
 		out = respond(403, plain, "Forbidden")
 	case r.Method == "POST" && s.Issued&scriptIssued != 0 && (r.Path == "/views/"+ref("receipt") || r.Path == "/activity/"+ref("receipt")):
 		route = "view"
@@ -205,7 +211,7 @@ func (a *Engine) Handle(r Request, s *State) Reply {
 			route = "activity"
 		}
 		out = respond(204, plain, "")
-	case get && ((s.Issued&docIssued != 0 && r.Path == "/archive/"+ref("archive")+".json") || (s.Issued&scriptIssued != 0 && r.Path == "/feed/"+ref("feed")+".json")):
+	case get && ((s.Issued&docIssued != 0 && r.Path == links.archivePath()) || (s.Issued&scriptIssued != 0 && r.Path == "/feed/"+ref("feed")+".json")):
 		route = "archive"
 		if strings.HasPrefix(r.Path, "/feed/") {
 			route = "feed"
@@ -215,6 +221,10 @@ func (a *Engine) Handle(r Request, s *State) Reply {
 		}
 		data := map[string]any{"edition": epoch, "collection": brands[id-1], "manifest": "/editions/" + ref("manifest") + ".json"}
 		if route == "archive" && proof != nil {
+			outcome = "record_observed"
+			if proof.Discovered != 0 {
+				outcome = "replay"
+			}
 			data["record"] = proof.Discover(r.Time)
 		}
 		out = jsonReply(data)
@@ -254,9 +264,16 @@ func (a *Engine) Handle(r Request, s *State) Reply {
 		if r.Path == "/" || r.Path == "/saved" || strings.HasPrefix(r.Path, "/"+cat.Root+"/") {
 			cat = catalog(id, seed, epoch)
 		}
-		out, route = a.page(r, v, cat, ref("ui"), ref("archive"))
+		// A speculative page must not issue usable shadow references.
+		if r.Shadow && !track {
+			links = a.references(source, "")
+		}
+		out, route = a.page(r, v, cat, links.ui, links.archive)
 		if track && out.Status == 200 && strings.HasPrefix(out.Headers["Content-Type"], "text/html") {
 			s.Issued |= docIssued
+			if r.Excluded && proof == nil {
+				proof = s.openProof(owner, r.Time)
+			}
 			if !known {
 				out.Headers["Set-Cookie"] = a.cookie(r, v)
 			}
@@ -270,15 +287,32 @@ func (a *Engine) Handle(r Request, s *State) Reply {
 		o.Query = a.number("query", source, r.Query)
 	}
 	e := s.Observe(o)
+	e.Outcome = outcome
 	if proof != nil {
 		proof.Excluded = proof.Excluded || r.Excluded
 		e.Decision(presented, complete, proof.Excluded)
+		if r.Shadow {
+			// Distinguish visits that needed a signed link from visits that
+			// would also have had a cookie on every required request.
+			if !known && (outcome == "token_accepted" || outcome == "record_observed" || complete) {
+				proof.ByReference = true
+			}
+			if e.Qualified {
+				e.LocalOnly = true
+				e.ShadowConfirmed = proof.CandidateSeen
+			} else if outcome == "token_accepted" || outcome == "record_observed" {
+				proof.shadowReview(&e, r.Time)
+			}
+			if proof.ByReference && (e.ShadowCandidate || e.Qualified) {
+				e.Reasons = append(e.Reasons, "signed_reference")
+			}
+		}
 		if route != "preview" && route != "export" || presented || complete {
 			proof.Note(route, r.Time, r.Agent)
 		}
 		e.Behavior = proof.Fingerprint()
 	}
-	if presented || complete {
+	if presented || complete || e.ShadowCandidate {
 		s.Peak = max(s.Peak, e.Score)
 	}
 	e.Site = id
