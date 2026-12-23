@@ -13,7 +13,7 @@ var browser string
 var css string
 
 func browserScript(receipt, feed string) string {
-	return strings.NewReplacer("RECEIPT_KEY", receipt, "FEED_KEY", feed).Replace(browser)
+	return strings.NewReplacer("RECEIPT_KEY", receipt, "FEED_PATH", feed).Replace(browser)
 }
 
 const icon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40" rx="9" fill="#1a1b19"/><path fill="#fff" d="m4 16 18-9 14 7-18 9zM4 22l4-2 10 5 14-7 4 2-18 9zM4 28l4-2 10 5 14-7 4 2-18 9z"/></svg>`

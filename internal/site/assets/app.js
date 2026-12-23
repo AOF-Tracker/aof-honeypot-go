@@ -1,5 +1,5 @@
 (() => {
-  const edition = { feed: "/feed/FEED_KEY.json" };
+  const edition = { feed: "FEED_PATH" };
   document.documentElement.dataset.feed = edition.feed;
   const send = path => navigator.sendBeacon?.("/"+path+"/RECEIPT_KEY");
   const ready = () => {

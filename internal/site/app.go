@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -48,12 +49,16 @@ func New(secret, sites, pin, hours string) (*Engine, error) {
 
 type Engine struct{ Config }
 type Request struct {
-	Canary, Record, Agent                   string
-	Excluded, Shadow                        bool
 	Host, Peer, Method, Path, Query, Cookie string
-	Secure, Prefetch                        bool
-	Time                                    int64
+	// Submitted text, for matching only. It is never logged or stored.
+	Headers, Body                      string
+	Excluded, Shadow, Secure, Prefetch bool
+	Time                               int64
 }
+
+// Longest prefix of the headers and of the body that is examined.
+const MaxText = 4096
+
 type Reply struct {
 	Status  int
 	Headers map[string]string
@@ -115,12 +120,6 @@ func (a *Engine) variant(host string, issued int64) (int, uint64, int64) {
 	return id, a.number("edition", host, strconv.Itoa(id), strconv.FormatInt(epoch, 10)), epoch * span
 }
 
-const (
-	docIssued = 1 << iota
-	scriptIssued
-	manifestIssued
-)
-
 func respond(status int, mime, body string) Reply {
 	return Reply{Status: status, Body: body, Headers: map[string]string{
 		"Content-Type": mime, "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
@@ -137,184 +136,44 @@ func jsonReply(v any) Reply {
 }
 
 func (a *Engine) Handle(r Request, s *State) Reply {
-	s.ResetIfExpired(r.Time)
-	key := a.Key(r)
-	source := a.token("source", key, strconv.FormatInt(s.Started, 10))
-	ref := func(kind string) string { return a.token(kind, source) }
+	s.Expire(r.Time)
+	r.Headers, r.Body = clip(r.Headers), clip(r.Body)
+	d := a.decoys(r)
+	source := a.token("source", d.key, strconv.FormatInt(s.Started, 10))
 	v, known := a.readVisit(r)
 	id, seed, epoch := a.variant(r.Host, v.Issued)
-	get := r.Method == "GET" || r.Method == "HEAD"
-	track := !r.Prefetch && r.Method != "HEAD"
-	route := "missing"
+	fits := len(r.Path)+len(r.Query) <= 4096
+	f := Finding{Held: r.Excluded}
+	// A browser can prefetch on its own. Speculative requests prove nothing.
+	if !r.Prefetch && fits {
+		d.inspect(r, &f)
+		if f.Techniques = Techniques(r.Path+"\n"+r.Query+"\n"+r.Body, r.Headers); len(f.Techniques) > 0 {
+			f.Add(AttackPayload)
+		}
+		s.Sweep(r.Path, r.Time, &f)
+	}
 	var out Reply
-	links, owner, bound := a.visitReferences(r, source, v.ID, known)
-	var proof *Proof
-	if bound && track {
-		proof = s.Proofs[owner]
-		if proof == nil && r.Method == "GET" && s.Issued&docIssued != 0 && len(r.Path)+len(r.Query) <= 4096 &&
-			(r.Path == links.scriptPath() || r.Path == links.archivePath()) {
-			proof = s.openProof(owner, r.Time)
-		}
-	}
-	presented, complete := false, false
-	outcome := ""
-	if track && r.Method == "POST" && proof == nil &&
-		(r.Path == links.preview || r.Path == links.export) {
-		outcome = "session_unavailable"
-	}
-	switch {
-	case len(r.Path)+len(r.Query) > 4096:
-		route = "size"
+	route := "size"
+	if fits {
+		out, route = a.route(r, s, d, &f, v, known, id, seed, epoch)
+	} else {
 		out = respond(414, plain, "URI too long")
-	case get && r.Path == "/robots.txt":
-		route = "robots"
-		out = respond(200, plain, "User-agent: *\nDisallow: /saved\n")
-	case get && r.Path == links.scriptPath() && s.Issued&docIssued != 0:
-		route = "script"
-		if track {
-			s.Issued |= scriptIssued
-		}
-		code := browserScript(ref("receipt"), ref("feed"))
-		if proof != nil {
-			if !proof.ScriptIssued && !known {
-				proof.ByReference = true
-			}
-			proof.ScriptIssued = true
-			code += proof.Script(links.preview)
-		}
-		out = respond(200, "text/javascript; charset=utf-8", code)
-	case track && r.Method == "POST" && proof != nil && r.Path == links.preview:
-		route = "preview"
-		out = respond(403, plain, "Forbidden")
-		repeat := proof.Presented != 0
-		switch {
-		case !proof.ScriptIssued || r.Canary == "":
-			outcome = "evidence_incomplete"
-		case !proof.Present(owner, r.Canary, r.Time):
-			outcome = "evidence_mismatch"
-		default:
-			outcome = "token_accepted"
-			if repeat {
-				outcome = "replay"
-			}
-			presented = true
-			out = jsonReply(Preview(links.export, links.archivePath()))
-		}
-	case track && r.Method == "POST" && proof != nil && r.Path == links.export:
-		route = "export"
-		outcome = proof.Complete(owner, r.Canary, r.Record, r.Time)
-		complete = outcome == "matched"
-		out = respond(403, plain, "Forbidden")
-	case r.Method == "POST" && s.Issued&scriptIssued != 0 && (r.Path == "/views/"+ref("receipt") || r.Path == "/activity/"+ref("receipt")):
-		route = "view"
-		if strings.HasPrefix(r.Path, "/activity/") {
-			route = "activity"
-		}
-		out = respond(204, plain, "")
-	case get && ((s.Issued&docIssued != 0 && r.Path == links.archivePath()) || (s.Issued&scriptIssued != 0 && r.Path == "/feed/"+ref("feed")+".json")):
-		route = "archive"
-		if strings.HasPrefix(r.Path, "/feed/") {
-			route = "feed"
-		}
-		if track {
-			s.Issued |= manifestIssued
-		}
-		data := map[string]any{"edition": epoch, "collection": brands[id-1], "manifest": "/editions/" + ref("manifest") + ".json"}
-		if route == "archive" && proof != nil {
-			outcome = "record_observed"
-			if proof.Discovered != 0 {
-				outcome = "replay"
-			}
-			data["record"] = proof.Discover(r.Time)
-		}
-		out = jsonReply(data)
-	case get && s.Issued&manifestIssued != 0 && r.Path == "/editions/"+ref("manifest")+".json":
-		route = "manifest"
-		out = jsonReply(map[string]any{"edition": epoch, "records": catalog(id, seed, epoch).Items})
-	case r.Method == "POST" && strings.HasPrefix(r.Path, "/saved/"):
-		route = "save"
-		cat := catalog(id, seed, epoch)
-		out = respond(403, plain, "Please refresh the collection and try again.")
-		if known {
-			for _, it := range cat.Items {
-				if r.Path != "/saved/"+it.ID+"/"+a.token("save", r.Host, v.ID, it.ID) {
-					continue
-				}
-				if r.Query == "remove" {
-					v.Saved &^= it.Bit
-				} else if r.Query == "add" {
-					v.Saved |= it.Bit
-				} else {
-					break
-				}
-				out = respond(303, plain, "")
-				out.Headers["Location"] = "/saved"
-				out.Headers["Set-Cookie"] = a.cookie(r, v)
-				break
-			}
-		}
-	case !get:
-		route = "method"
-		out = respond(405, plain, "Method not allowed")
-		out.Headers["Allow"] = "GET, HEAD"
-	default:
-		// Most unmatched URLs need only the site shell. Avoid constructing
-		// and signing twelve record actions on each unrelated request.
-		cat := identity(id)
-		if r.Path == "/" || r.Path == "/saved" || strings.HasPrefix(r.Path, "/"+cat.Root+"/") {
-			cat = catalog(id, seed, epoch)
-		}
-		// A speculative page must not issue usable shadow references.
-		if r.Shadow && !track {
-			links = a.references(source, "")
-		}
-		out, route = a.page(r, v, cat, links.ui, links.archive)
-		if track && out.Status == 200 && strings.HasPrefix(out.Headers["Content-Type"], "text/html") {
-			s.Issued |= docIssued
-			if r.Excluded && proof == nil {
-				proof = s.openProof(owner, r.Time)
-			}
-			if !known {
-				out.Headers["Set-Cookie"] = a.cookie(r, v)
-			}
-		}
+	}
+	// The preview and export expect the token, and public pages ignore it.
+	// Anywhere else, the client is trying to spend it.
+	if f.Has(TokenUsed) && !slices.Contains(tokenRoutes, route) {
+		f.Add(TokenRedirected)
 	}
 	if r.Prefetch {
 		route = "prefetch"
+		f = Finding{Held: r.Excluded}
 	}
 	o := Observation{Time: r.Time, Method: Method(r.Method), Route: route, Path: a.number("path", source, r.Path), Status: out.Status}
 	if r.Query != "" && !routineQuery(r, route) {
 		o.Query = a.number("query", source, r.Query)
 	}
-	e := s.Observe(o)
-	e.Outcome = outcome
-	if proof != nil {
-		proof.Excluded = proof.Excluded || r.Excluded
-		e.Decision(presented, complete, proof.Excluded)
-		if r.Shadow {
-			// Distinguish visits that needed a signed link from visits that
-			// would also have had a cookie on every required request.
-			if !known && (outcome == "token_accepted" || outcome == "record_observed" || complete) {
-				proof.ByReference = true
-			}
-			if e.Qualified {
-				e.LocalOnly = true
-				e.ShadowConfirmed = proof.CandidateSeen
-			} else if outcome == "token_accepted" || outcome == "record_observed" {
-				proof.shadowReview(&e, r.Time)
-			}
-			if proof.ByReference && (e.ShadowCandidate || e.Qualified) {
-				e.Reasons = append(e.Reasons, "signed_reference")
-			}
-		}
-		if route != "preview" && route != "export" || presented || complete {
-			proof.Note(route, r.Time, r.Agent)
-		}
-		e.Behavior = proof.Fingerprint()
-	}
-	if presented || complete || e.ShadowCandidate {
-		s.Peak = max(s.Peak, e.Score)
-	}
+	e := s.Observe(o, f)
+	e.LocalOnly = r.Shadow && e.Qualified
 	e.Site = id
 	e.Source = source
 	out.Event = &e
@@ -322,6 +181,124 @@ func (a *Engine) Handle(r Request, s *State) Reply {
 		out.Body = ""
 	}
 	return out
+}
+
+func clip(s string) string { return s[:min(len(s), MaxText)] }
+
+var tokenRoutes = []string{"preview", "export", "collection", "search", "detail", "about", "saved", "save", "robots", "sitemap", "script", "archive", "feed", "manifest", "view", "activity"}
+
+func (a *Engine) route(r Request, s *State, d decoys, f *Finding, v visit, known bool, id int, seed uint64, epoch int64) (Reply, string) {
+	get := r.Method == "GET" || r.Method == "HEAD"
+	brand := brands[id-1]
+	items := func() []Item { return catalog(id, seed, epoch).Items }
+	redirect := func(to string) Reply {
+		out := respond(303, plain, "")
+		out.Headers["Location"] = to
+		return out
+	}
+	wrongMethod := func(allow string) Reply {
+		out := respond(405, plain, "Method not allowed")
+		out.Headers["Allow"] = allow
+		return out
+	}
+	page := func(status int, name, notice string) (Reply, string) {
+		cat := identity(id)
+		if r.Path == "/" || r.Path == "/saved" || strings.HasPrefix(r.Path, "/"+cat.Root+"/") {
+			cat = catalog(id, seed, epoch)
+		}
+		out, route := a.page(r, v, cat, d, name, notice)
+		if status != 0 {
+			out.Status = status
+		}
+		if !r.Prefetch && r.Method != "HEAD" && !known && out.Status == 200 {
+			out.Headers["Set-Cookie"] = a.cookie(r, v)
+		}
+		return out, route
+	}
+	switch {
+	case get && r.Path == "/robots.txt":
+		return respond(200, plain, d.robots()), "robots"
+	case get && r.Path == "/sitemap.xml":
+		return sitemap(r, catalog(id, seed, epoch)), "sitemap"
+	case get && d.at(r.Path, d.script, "script"):
+		return respond(200, "text/javascript; charset=utf-8", browserScript(d.receipt, d.feed)+d.tokenCode(r.Time)), "script"
+	case d.at(r.Path, d.preview, "preview"):
+		if get {
+			return wrongMethod("POST"), "preview"
+		}
+		if !f.Has(TokenUsed) || f.Has(TokenForged) {
+			return respond(403, plain, "Forbidden"), "preview"
+		}
+		if f.Outcome == "" {
+			f.Outcome = "token_accepted"
+		}
+		return jsonReply(d.previewed()), "preview"
+	case d.at(r.Path, d.export, "export"):
+		// Its address is revealed only to a client that used the token.
+		if mutates(r.Method) || f.Has(TokenUsed, RecordUsed) {
+			f.Add(Restricted)
+		}
+		if get {
+			return wrongMethod("POST"), "export"
+		}
+		return respond(403, plain, "Forbidden"), "export"
+	case r.Method == "POST" && (r.Path == "/views/"+d.receipt || r.Path == "/activity/"+d.receipt):
+		if strings.HasPrefix(r.Path, "/activity/") {
+			return respond(204, plain, ""), "activity"
+		}
+		return respond(204, plain, ""), "view"
+	case get && d.at(r.Path, d.archive, "archive"):
+		return jsonReply(map[string]any{"edition": epoch, "collection": brand, "manifest": d.manifest, "record": d.record}), "archive"
+	case get && d.at(r.Path, d.feed, "feed"):
+		return jsonReply(map[string]any{"edition": epoch, "collection": brand, "manifest": d.manifest}), "feed"
+	case get && d.at(r.Path, d.manifest, "manifest"):
+		return jsonReply(map[string]any{"edition": epoch, "records": items()}), "manifest"
+	case get && anyOf(configPaths, r.Path):
+		return respond(200, plain, d.config(brand)), "config"
+	case get && anyOf(schemaPaths, r.Path):
+		return d.schema(brand), "schema"
+	case get && anyOf(staffPaths, r.Path):
+		return redirect("/login"), "staff"
+	case r.Path == "/login" && get:
+		return page(0, "login", "")
+	case r.Path == "/login" && r.Method == "POST":
+		if f.Has(CredentialUsed) {
+			return page(403, "login", "This account can only sign in from the studio.")
+		}
+		if submitted(r.Body) && !r.Prefetch {
+			s.Guess(r.Time, f)
+		}
+		return page(401, "login", "The name or password is incorrect.")
+	case under(r.Path, "/api"):
+		return d.api(r, f, items)
+	case r.Method == "POST" && strings.HasPrefix(r.Path, "/saved/"):
+		return a.save(r, v, known, items()), "save"
+	case !get:
+		return wrongMethod("GET, HEAD"), "method"
+	}
+	return page(0, "", "")
+}
+
+func (a *Engine) save(r Request, v visit, known bool, items []Item) Reply {
+	if known {
+		for _, it := range items {
+			if r.Path != "/saved/"+it.ID+"/"+a.token("save", r.Host, v.ID, it.ID) {
+				continue
+			}
+			if r.Query == "remove" {
+				v.Saved &^= it.Bit
+			} else if r.Query == "add" {
+				v.Saved |= it.Bit
+			} else {
+				break
+			}
+			out := respond(303, plain, "")
+			out.Headers["Location"] = "/saved"
+			out.Headers["Set-Cookie"] = a.cookie(r, v)
+			return out
+		}
+	}
+	return respond(403, plain, "Please refresh the collection and try again.")
 }
 
 func query(raw string) url.Values { v, _ := url.ParseQuery(raw); return v }

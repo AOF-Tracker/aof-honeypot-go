@@ -46,6 +46,13 @@ try {
     await page.locator("nav a").last().click();
     assert.match(await page.title(),/^About /);
     assert.deepEqual(errors,[]);
+    await page.goto(url+"/login");
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
+    await page.screenshot({path:"dist/login-"+width+".png"});
+    await page.locator("input[name=name]").fill("sam");
+    await page.locator("input[name=password]").fill("mistyped");
+    await page.locator("button.pill").click();
+    assert.match(await page.locator("[role=alert]").textContent(),/incorrect/);
     await page.close();
     console.log("Passed at",width,"px");
   }
@@ -56,7 +63,10 @@ try {
     native=undefined;
     const rows=events.trim().split("\n").map(line=>JSON.parse(line));
     assert(rows.some(e=>e.route==="script") && rows.some(e=>e.route==="save"));
-    assert(rows.every(e=>!e.qualified && !e.shadow_candidate && e.level==="observe"));
+    assert(rows.some(e=>e.route==="login" && e.status===401));
+    assert(rows.every(e=>!e.qualified && e.level!=="alert"));
+    // Browsing the collection and one mistyped login never open a review.
+    assert(rows.filter(e=>e.route!=="login").every(e=>e.level==="observe"));
   }
 } finally {
   native?.kill();

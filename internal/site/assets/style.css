@@ -64,6 +64,9 @@ footer b{margin-right:auto;font-size:19px;letter-spacing:-.8px;color:#272822}
 .info,.empty{max-width:630px;margin:10vw auto;line-height:1.55;font-size:18px}
 .info p,.empty p{margin-top:16px}
 .empty{text-align:center}
+.login label{display:block;margin-top:18px;font-size:14px;color:#65665e}
+.login input{display:block;width:100%;margin-top:6px;padding:12px 14px;border:1px solid #c9c9bf;border-radius:10px;font-size:16px;color:#191a18}
+.login input:focus{border-color:#191a18}
 .back{margin-top:34px;gap:12px}
 .detail{background:none;grid-template-columns:55% 1fr;gap:5%;align-items:center}
 .detail img{border-radius:15px;width:100%}

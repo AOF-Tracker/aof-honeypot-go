@@ -11,20 +11,21 @@ import (
 
 type view struct {
 	Catalog
-	Page, Heading, Search, Filter, UI, Archive string
-	Count, Number, Prev, Next                  int
-	Feature                                    Item
-	Shown                                      []Item
-	Home                                       bool
+	Page, Heading, Search, Filter, Notice string
+	Script, Archive                       string
+	Count, Number, Prev, Next             int
+	Feature                               Item
+	Shown                                 []Item
+	Home                                  bool
 }
 
 //go:embed assets/site.html
 var html string
 var tmpl = template.Must(template.New("site").Parse(html))
 
-func (a *Engine) page(r Request, v visit, c Catalog, ui, archive string) (Reply, string) {
+func (a *Engine) page(r Request, v visit, c Catalog, d decoys, name, notice string) (Reply, string) {
 	params := query(r.Query)
-	p := view{Catalog: c, UI: ui, Archive: archive, Count: bits.OnesCount(uint(v.Saved)), Heading: c.Title}
+	p := view{Catalog: c, Script: d.script, Archive: d.archive, Notice: notice, Count: bits.OnesCount(uint(v.Saved)), Heading: c.Title}
 	p.Search = strings.TrimSpace(params.Get("q"))
 	if len(p.Search) > 80 {
 		return respond(400, plain, "Please shorten your search."), "search"
@@ -45,6 +46,9 @@ func (a *Engine) page(r Request, v visit, c Catalog, ui, archive string) (Reply,
 	}
 	status := 200
 	switch r.Path {
+	case "/login":
+		p.Page = name
+		p.Heading = "Staff sign in"
 	case "/":
 		p.Page = "collection"
 		if p.Search != "" {

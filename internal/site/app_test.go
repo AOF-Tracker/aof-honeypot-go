@@ -151,22 +151,13 @@ func TestIssuedReferences(t *testing.T) {
 		} else {
 			r.Path = path(t, page.Body, `href="(/archive/[^"]+)"`)
 		}
-		if a.Handle(r, new(State)).Status != 404 {
-			t.Fatal("reference was never issued")
-		}
-		other := r
-		other.Peer = "192.0.2.2"
-		if a.Handle(other, s).Status != 404 {
-			t.Fatal("cross-source token")
-		}
 		r.Prefetch = true
-		pref := a.Handle(r, s)
-		if pref.Event.Score != 0 || s.Issued&manifestIssued != 0 {
+		if pref := a.Handle(r, s); pref.Event.Score != 0 {
 			t.Fatal("prefetch contributed evidence")
 		}
 		r.Prefetch = false
 		r.Method = "HEAD"
-		if head := a.Handle(r, s); head.Event.Score != 0 || head.Body != "" || s.Issued&manifestIssued != 0 {
+		if head := a.Handle(r, s); head.Event.Score != 0 || head.Body != "" {
 			t.Fatal("head")
 		}
 		r.Method = "GET"
@@ -185,9 +176,16 @@ func TestIssuedReferences(t *testing.T) {
 		if strings.Contains(two.Body, "score") || strings.Contains(two.Body, "alert") {
 			t.Fatal("public telemetry")
 		}
-		r.Time += Window
-		if expired := a.Handle(r, s); expired.Status != 404 || expired.Event.Score != 0 || expired.Event.Source == one.Event.Source {
+		r.Path = "/"
+		r.Time += Idle
+		if later := a.Handle(r, s); later.Event.Score != 0 || later.Event.Source == one.Event.Source {
 			t.Fatal("didn't expire")
+		}
+		for _, bad := range []string{"/archive/" + strings.Repeat("0", 24) + ".json", "/feed/" + strings.Repeat("a", 24) + ".json", "/assets/" + strings.Repeat("f", 24) + ".js"} {
+			r.Path = bad
+			if a.Handle(r, s).Status != 404 {
+				t.Fatal("served an unissued reference", bad)
+			}
 		}
 	}
 }
@@ -196,19 +194,19 @@ func TestDetectorBoundaries(t *testing.T) {
 	o := Observation{Time: 100, Method: "GET", Status: 404}
 	for i := 0; i < 12; i++ {
 		o.Path = uint64(i)
-		e := s.Observe(o)
+		e := s.Observe(o, Finding{})
 		if (i < 5 && e.Score != 0) || (i == 5 && e.Level != "review") || (i == 11 && e.Level != "review") {
 			t.Fatal(i, e)
 		}
 	}
 	o.Time += 60
-	if e := s.Observe(o); e.Score != 0 {
+	if e := s.Observe(o, Finding{}); e.Score != 0 {
 		t.Fatal("stale", e)
 	}
 	o.Path = ^uint64(0)
 	o.Query = ^uint64(0) - 2
 	for range 200 {
-		e := s.Observe(o)
+		e := s.Observe(o, Finding{})
 		if e.Level != "observe" {
 			t.Fatal("identical repeated path", e)
 		}

@@ -64,7 +64,7 @@ func (s *server) discard() {
 func (s *server) expire(t int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for tail := s.queue.Back(); tail != nil && t-tail.Value.(*entry).last >= site.Window; tail = s.queue.Back() {
+	for tail := s.queue.Back(); tail != nil && t-tail.Value.(*entry).last >= site.Idle; tail = s.queue.Back() {
 		s.discard()
 	}
 }
@@ -94,7 +94,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie("visit"); err == nil {
 		cookie = c.Value
 	}
-	req := site.Request{Agent: r.UserAgent(), Canary: r.Header.Get("X-Catalog-Token"), Record: r.Header.Get("X-Record-ID"),
+	req := site.Request{Headers: submitted(r.Header), Body: body(w, r),
 		Shadow: s.policy.Shadow, Excluded: site.Crawler(ip) || s.policy.Suppressed(ip), Host: strings.ToLower(r.Host), Peer: ip.Unmap().String(), Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery,
 		Cookie: cookie, Secure: secure, Prefetch: strings.Contains(strings.ToLower(r.Header.Get("Sec-Purpose")+" "+r.Header.Get("Purpose")), "prefetch")}
 	p := s.acquire(s.app.Key(req), site.Now())
@@ -105,7 +105,6 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		req.Time = site.Now()
 		out = s.app.Handle(req, &p.state)
 	}()
-	site.Attribute(out.Event, r.UserAgent())
 	if out.Event != nil {
 		out.Event.LocalOnly = out.Event.LocalOnly || (out.Event.Qualified && s.sender == nil)
 		s.sender.Observe(ip, *out.Event)
@@ -118,6 +117,37 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	write(w, out)
 }
+
+// submitted joins the header values a client chose. The referring page and the
+// visit cookie repeat automatically, so neither can count as a deliberate use.
+func submitted(h http.Header) string {
+	var b strings.Builder
+	for name, values := range h {
+		if name == "Referer" {
+			continue
+		}
+		for _, v := range values {
+			if b.Len()+len(v) < site.MaxText {
+				b.WriteString(v)
+				b.WriteByte('\n')
+			}
+		}
+	}
+	return b.String()
+}
+
+// body reads a bounded prefix. A slow or oversized upload is never buffered.
+func body(w http.ResponseWriter, r *http.Request) string {
+	if r.Body == nil || r.ContentLength == 0 {
+		return ""
+	}
+	data, _ := io.ReadAll(io.LimitReader(r.Body, site.MaxText))
+	if r.ContentLength < 0 || r.ContentLength > site.MaxText {
+		w.Header().Set("Connection", "close")
+	}
+	return string(data)
+}
+
 func write(w http.ResponseWriter, r site.Reply) {
 	for k, v := range r.Headers {
 		w.Header().Set(k, v)

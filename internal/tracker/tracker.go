@@ -62,14 +62,14 @@ type Report struct {
 
 func observation(addr netip.Addr, e site.Event, sensor string) (Report, bool) {
 	addr = addr.Unmap()
-	if e.LocalOnly || e.ShadowCandidate || e.ShadowConfirmed || !e.Qualified || !e.Escalated || e.Level != "alert" || e.Score != 90 || !public(addr) || site.Crawler(addr) {
+	if e.LocalOnly || !e.Qualified || !e.Escalated || e.Level != "alert" || e.Score != 90 || !public(addr) || site.Crawler(addr) {
 		return Report{}, false
 	}
 	kind := "ipv4"
 	if addr.Is6() {
 		kind = "ipv6"
 	}
-	// The client-supplied product label is unverified. Never use it as attribution.
+	// Every report uses the same generic label. This project detects and never attributes.
 	return Report{kind, addr.String(), "AOF", time.Unix(e.Time, 0).UTC().Format(time.RFC3339), e.Score, []string{"hunt-only", "behavioral", sensor}, ""}, true
 }
 

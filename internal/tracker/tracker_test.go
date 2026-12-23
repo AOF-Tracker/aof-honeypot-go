@@ -74,7 +74,7 @@ func TestPosting(t *testing.T) {
 		return &http.Response{StatusCode: 202, Body: io.NopCloser(strings.NewReader("{}"))}, nil
 	})
 	ip := netip.MustParseAddr("::ffff:1.1.1.1")
-	e := site.Event{Level: "alert", Escalated: true, Qualified: true, Score: 90, Time: 1767225600, Source: "private", Claim: "private", Reasons: []string{"private"}}
+	e := site.Event{Level: "alert", Escalated: true, Qualified: true, Score: 90, Time: 1767225600, Source: "private", Reasons: []string{"private"}}
 	s.Observe(ip, site.Event{Level: "alert", Score: 70})
 	s.Observe(ip, site.Event{Level: "review", Escalated: true, Score: 35})
 	s.Observe(netip.MustParseAddr("127.0.0.1"), e)
@@ -127,7 +127,7 @@ func TestReportingSafeguards(t *testing.T) {
 	if !s.policy.Suppressed(netip.MustParseAddr("1.1.1.1")) || !s.policy.Suppressed(netip.MustParseAddr("2606:4700::1")) || s.policy.Suppressed(netip.MustParseAddr("8.8.8.8")) {
 		t.Fatal("exclusion mismatch")
 	}
-	if _, ok := observation(netip.MustParseAddr("1.1.1.1"), site.Event{Level: "alert", Score: 90, Escalated: true, Claim: "artex", Behavior: "v1/fixture"}, "test"); ok {
+	if _, ok := observation(netip.MustParseAddr("1.1.1.1"), site.Event{Level: "alert", Score: 90, Escalated: true, Techniques: []string{"sql_injection"}}, "test"); ok {
 		t.Fatal("attribution cannot qualify")
 	}
 }
@@ -157,7 +157,7 @@ func TestShadowExclusionsWithoutUploader(t *testing.T) {
 }
 
 func TestLocalEventsNeverReport(t *testing.T) {
-	for _, e := range []site.Event{{LocalOnly: true}, {ShadowCandidate: true}, {ShadowConfirmed: true}} {
+	for _, e := range []site.Event{{LocalOnly: true}} {
 		e.Qualified, e.Escalated, e.Level, e.Score = true, true, "alert", 90
 		if _, ok := observation(netip.MustParseAddr("1.1.1.1"), e, "test"); ok {
 			t.Fatal("local event escaped")

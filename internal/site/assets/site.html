@@ -5,7 +5,7 @@
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{.Heading}} — {{.Brand}}</title><link href="/favicon.svg" rel="icon"><link href="/assets/site.css" rel="stylesheet">
-{{if ne .Page "missing"}}<script defer src="/assets/{{.UI}}.js"></script>{{end}}</head>
+{{if ne .Page "missing"}}<script defer src="{{.Script}}"></script>{{end}}</head>
 <body class="layout{{.Layout}} ink{{.Palette}}">
 <header><div class="wrap mast">
  <a class="brand" href="/"><svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true"><path fill="currentColor" stroke="none" d="m1 12 19-10 15 8-19 10zM1 18l4-2 11 6 15-8 4 2-19 10zM1 24l4-2 11 6 15-8 4 2-19 10z"/></svg>{{.Brand}}</a>
@@ -31,6 +31,10 @@
 <article><div class="caption"><i></i>{{.Feature.Tag}}</div><h1>{{.Feature.Title}}</h1>
 <p class="by">{{.Feature.Credit}}</p><p class="description">{{.Feature.Copy}}</p><strong>{{.Feature.Detail}}</strong>
 {{template "save" .Feature}}</article></section>
+{{else if eq .Page "login"}}
+<section class="info"><h1>{{.Heading}}</h1><p>Catalog review for {{.Brand}} staff.</p>
+<form class="login" action="/login" method="post"><label>Name<input name="name" autocomplete="username" required></label><label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+{{if .Notice}}<p role="alert">{{.Notice}}</p>{{end}}<button class="pill">Sign in {{template "arrow"}}</button></form></section>
 {{else if or (eq .Page "about") (eq .Page "missing")}}
 <section class="info"><h1>{{.Heading}}</h1>
 {{if eq .Page "about"}}<p>{{.Intro}}</p>
@@ -54,5 +58,5 @@
 </section>{{end}}
 </main>
 <footer class="wrap"><b>{{.Brand}}</b><a href="/about">About</a><a href="/saved">Saved</a></footer>
-{{if ne .Page "missing"}}<template id="editions"><a href="/archive/{{.Archive}}.json">Previous editions</a></template>{{end}}
+{{if ne .Page "missing"}}<template id="editions"><a href="{{.Archive}}">Previous editions</a></template>{{end}}
 </body></html>

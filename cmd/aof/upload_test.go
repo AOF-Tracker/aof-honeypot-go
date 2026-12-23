@@ -54,7 +54,7 @@ func TestAlertIntegration(t *testing.T) {
 		req.RemoteAddr = peer + ":2222"
 		req.Header.Set("X-Real-IP", forwarded)
 		req.Header.Set("X-Page-Event", "1")
-		req.Header.Set("User-Agent", "artex/private")
+		req.Header.Set("User-Agent", "private-agent/1.0")
 		req.Header.Set("Cookie", "private=secret")
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, req)
@@ -115,7 +115,7 @@ func TestAlertIntegration(t *testing.T) {
 		}
 	}
 	exercise("157.55.39.1", "browser", true)
-	exercise("1.1.1.1", "artex-enrich/1.0", true)
+	exercise("1.1.1.1", "private-agent/1.0", false)
 	stop()
 	if len(capture.bodies) != 1 {
 		t.Fatalf("got %d submissions, want one", len(capture.bodies))
@@ -132,14 +132,14 @@ func TestAlertIntegration(t *testing.T) {
 	}
 	r := payload.Reports[0]
 	if r.Value != "1.1.1.1" || r.Type != "ipv4" || r.Framework != "AOF" || r.Confidence != 90 || r.Tags[2] != "aof-go" {
-		t.Fatal("incorrect source or attribution")
+		t.Fatal("incorrect source or label")
 	}
 	if strings.Contains(logs.String(), "1.1.1.1") || bytes.Contains(capture.bodies[0], []byte("private")) || bytes.Contains(capture.bodies[0], []byte("behavior\"")) || bytes.Contains(capture.bodies[0], []byte("eyJ")) {
 		t.Fatal("private data in output")
 	}
 
-	if strings.Contains(logs.String(), "shadow_") {
-		t.Fatal("shadow fields in live events")
+	if strings.Contains(logs.String(), "local_only") {
+		t.Fatal("live alert held back")
 	}
 	t.Setenv("AOF_MODE", "shadow")
 	t.Setenv("AOF_EXCLUDE_CIDRS", "8.8.8.0/24")
@@ -153,18 +153,13 @@ func TestAlertIntegration(t *testing.T) {
 	}
 	logs.Reset()
 	exercise("8.8.8.8", "browser", true)
-	if !strings.Contains(logs.String(), `"outcome":"suppressed"`) || strings.Contains(logs.String(), `"qualified":true`) || strings.Contains(logs.String(), "shadow_candidate") {
+	if !strings.Contains(logs.String(), `"outcome":"suppressed"`) || strings.Contains(logs.String(), `"qualified":true`) {
 		t.Fatal("excluded shadow visit")
 	}
-	for _, keepCookie := range []bool{true, false} {
+	for ip, keepCookie := range map[string]bool{"9.9.9.9": true, "9.9.9.10": false} {
 		logs.Reset()
-		exercise("9.9.9.9", "browser", keepCookie)
-		for _, field := range []string{"shadow_candidate", "shadow_confirmed", "qualified"} {
-			if strings.Count(logs.String(), `"`+field+`":true`) != 1 {
-				t.Fatal("incorrect count", field)
-			}
-		}
-		if strings.Count(logs.String(), `"local_only":true`) != 2 || len(capture.bodies) != 1 {
+		exercise(ip, "browser", keepCookie)
+		if strings.Count(logs.String(), `"qualified":true`) != 1 || strings.Count(logs.String(), `"local_only":true`) != 1 || len(capture.bodies) != 1 {
 			t.Fatal("shadow reporting")
 		}
 	}
