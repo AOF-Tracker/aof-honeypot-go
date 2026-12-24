@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/AOF-Tracker/aof-honeypot-go/internal/fingerprint"
 	"github.com/AOF-Tracker/aof-honeypot-go/internal/site"
 	"github.com/AOF-Tracker/aof-honeypot-go/internal/tracker"
 	"io"
@@ -31,15 +32,16 @@ type entry struct {
 	last  int64 // protected by cache mutex
 }
 type server struct {
-	policy tracker.Policy
-	sender *tracker.Sender
-	app    *site.Engine
-	log    *json.Encoder
-	logMu  sync.Mutex
-	proxy  netip.Addr
-	mu     sync.Mutex
-	queue  list.List
-	peers  map[string]*list.Element
+	policy      tracker.Policy
+	sender      *tracker.Sender
+	fingerprint *fingerprint.Sender
+	app         *site.Engine
+	log         *json.Encoder
+	logMu       sync.Mutex
+	proxy       netip.Addr
+	mu          sync.Mutex
+	queue       list.List
+	peers       map[string]*list.Element
 }
 
 func (s *server) acquire(key string, t int64) *entry {
@@ -94,8 +96,12 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie("visit"); err == nil {
 		cookie = c.Value
 	}
+	excluded := site.Crawler(ip) || s.policy.Suppressed(ip)
+	if !excluded {
+		s.fingerprint.Observe(strings.ToLower(r.Host), ip, r)
+	}
 	req := site.Request{Headers: submitted(r.Header), Body: body(w, r),
-		Shadow: s.policy.Shadow, Excluded: site.Crawler(ip) || s.policy.Suppressed(ip), Host: strings.ToLower(r.Host), Peer: ip.Unmap().String(), Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery,
+		Shadow: s.policy.Shadow, Excluded: excluded, Host: strings.ToLower(r.Host), Peer: ip.Unmap().String(), Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery,
 		Cookie: cookie, Secure: secure, Prefetch: strings.Contains(strings.ToLower(r.Header.Get("Sec-Purpose")+" "+r.Header.Get("Purpose")), "prefetch")}
 	p := s.acquire(s.app.Key(req), site.Now())
 	var out site.Reply
@@ -107,7 +113,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 	if out.Event != nil {
 		out.Event.LocalOnly = out.Event.LocalOnly || (out.Event.Qualified && s.sender == nil)
-		s.sender.Observe(ip, *out.Event)
+		s.sender.Observe(ip, *out.Event, s.fingerprint.SourceID(ip))
 	}
 	s.logMu.Lock()
 	err = s.log.Encode(out.Event)
@@ -193,6 +199,13 @@ func main() {
 		log.Fatal(err)
 	}
 	defer s.sender.Stop()
+	if s.sender != nil {
+		s.fingerprint, err = fingerprint.New(os.Getenv("AOF_API_KEY"))
+		if err != nil {
+			log.Print(err)
+		}
+	}
+	defer s.fingerprint.Stop()
 	if a := os.Getenv("AOF_PROXY_IP"); a != "" {
 		s.proxy, err = netip.ParseAddr(a)
 		if err != nil {
@@ -202,17 +215,38 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	srv := http.Server{Addr: addr, Handler: s, ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
+	// The default error log would print the address of every failed handshake.
+	srv := http.Server{Handler: s, ConnContext: fingerprint.ConnContext, ErrorLog: log.New(io.Discard, "", 0),
+		ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
+	serve := func(l net.Listener) {
+		if err := srv.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal(err)
+		}
+	}
+	if tlsAddr := os.Getenv("AOF_TLS_ADDR"); tlsAddr != "" {
+		domains, err := parseDomains(os.Getenv("AOF_DOMAINS"))
+		if err != nil {
+			log.Fatal(err)
+		}
+		config, challenge, err := certificates(domains, os.Getenv("AOF_STATE_DIR"))
+		if err != nil {
+			log.Fatal(err)
+		}
+		srv.Handler = challenge(s)
+		srv.TLSConfig = config // Serve needs this to answer HTTP/2.
+		secure, err := net.Listen("tcp", tlsAddr)
+		if err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("listening on https://%s", secure.Addr())
+		go serve(fingerprint.Listen(secure, config))
+	}
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		log.Fatal(err)
 	}
-	log.Printf("listening on http://%s, AOF reporting enabled=%t, shadow=%t", listener.Addr(), s.sender != nil, s.policy.Shadow)
-	go func() {
-		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatal(err)
-		}
-	}()
+	log.Printf("listening on http://%s, AOF reporting enabled=%t, fingerprinting=%t, shadow=%t", listener.Addr(), s.sender != nil, s.fingerprint != nil, s.policy.Shadow)
+	go serve(listener)
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for {

@@ -39,7 +39,7 @@ func TestFilters(t *testing.T) {
 	if err != nil || disabled != nil {
 		t.Fatal("expected disabled sender")
 	}
-	disabled.Observe(netip.Addr{}, site.Event{})
+	disabled.Observe(netip.Addr{}, site.Event{}, "")
 	disabled.Stop()
 }
 
@@ -75,10 +75,10 @@ func TestPosting(t *testing.T) {
 	})
 	ip := netip.MustParseAddr("::ffff:1.1.1.1")
 	e := site.Event{Level: "alert", Escalated: true, Qualified: true, Score: 90, Time: 1767225600, Source: "private", Reasons: []string{"private"}}
-	s.Observe(ip, site.Event{Level: "alert", Score: 70})
-	s.Observe(ip, site.Event{Level: "review", Escalated: true, Score: 35})
-	s.Observe(netip.MustParseAddr("127.0.0.1"), e)
-	s.Observe(ip, e)
+	s.Observe(ip, site.Event{Level: "alert", Score: 70}, "")
+	s.Observe(ip, site.Event{Level: "review", Escalated: true, Score: 35}, "")
+	s.Observe(netip.MustParseAddr("127.0.0.1"), e, "")
+	s.Observe(ip, e, "")
 	s.Stop()
 	if requests != 1 {
 		t.Fatal("expected one submission")

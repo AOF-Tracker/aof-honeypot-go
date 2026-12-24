@@ -58,6 +58,7 @@ type Report struct {
 	Confidence  int      `json:"confidence"`
 	Tags        []string `json:"tags"`
 	SensorToken string   `json:"sensor_token,omitempty"`
+	SourceID    string   `json:"source_id,omitempty"`
 }
 
 func observation(addr netip.Addr, e site.Event, sensor string) (Report, bool) {
@@ -69,8 +70,10 @@ func observation(addr netip.Addr, e site.Event, sensor string) (Report, bool) {
 	if addr.Is6() {
 		kind = "ipv6"
 	}
-	// Every report uses the same generic label. This project detects and never attributes.
-	return Report{kind, addr.String(), "AOF", time.Unix(e.Time, 0).UTC().Format(time.RFC3339), e.Score, []string{"hunt-only", "behavioral", sensor}, ""}, true
+	// The sensor never attributes. AOF Tracker fills in a framework once its
+	// fingerprint of the same source is confirmed.
+	return Report{Type: kind, Value: addr.String(), Framework: "AOF", ObservedAt: time.Unix(e.Time, 0).UTC().Format(time.RFC3339),
+		Confidence: e.Score, Tags: []string{"hunt-only", "behavioral", sensor}}, true
 }
 
 // Policy is evaluated even when uploads are disabled. A shadow run must
@@ -133,8 +136,9 @@ func (p Policy) NewSender(key, sensor string) (*Sender, error) {
 	return s, nil
 }
 
-// Observe never blocks the HTTP handler on AOF Tracker.
-func (s *Sender) Observe(addr netip.Addr, e site.Event) {
+// Observe never blocks the HTTP handler on AOF Tracker. The source ID is the
+// one that this address has in fingerprint sessions, if there are any.
+func (s *Sender) Observe(addr netip.Addr, e site.Event, source string) {
 	if s == nil || s.policy.Suppressed(addr) {
 		return
 	}
@@ -142,6 +146,7 @@ func (s *Sender) Observe(addr netip.Addr, e site.Event) {
 	if !ok {
 		return
 	}
+	report.SourceID = source
 	if secret := os.Getenv("AOF_SENSOR_SECRET"); secret != "" {
 		mac := hmac.New(sha256.New, []byte(secret))
 		mac.Write([]byte(report.Value))
